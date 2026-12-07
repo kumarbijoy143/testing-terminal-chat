@@ -163,7 +163,7 @@ $("numeric-key").addEventListener("keydown", (e) => {
   if (e.key === "Enter") mountSession();
 });
 
-function triggerNativeEmojiKeyboard() { msgInput.focus(); }
+function triggerNativeEmojiKeyboard() { openEmojiPanel(); }
 
 // ---- App visibility: decides when a message counts as "read" ----
 function setActive(v) {
@@ -1801,6 +1801,17 @@ const dialogData = {
     current: () => burnDuration,
     onSelect: (val, label) => setDisappearingDuration(val, label, true)
   },
+  emojiSize: {
+    title: "Emoji Size",
+    options: [
+      { label: "Small", val: "small" },
+      { label: "Medium", val: "medium" },
+      { label: "Large", val: "large" },
+      { label: "Extra large", val: "xl" }
+    ],
+    current: () => getEmojiSize(),
+    onSelect: (val) => { lsSet("emoji_size", val); applyEmojiSize(); }
+  },
   retention: {
     title: "Keep Undelivered Messages",
     options: [
@@ -1875,3 +1886,125 @@ sendMessage = async function () { await _sendMessageBase(); updateSendMic(); };
 const _startEditBase = startEditMessage;
 startEditMessage = function (id, text) { _startEditBase(id, text); updateSendMic(); };
 updateSendMic();
+
+// ---- Emoji and sticker panel (opened by the smiley button) ----
+const EMOJI_SET = ["😀","😃","😄","😁","😆","😅","😂","🤣","😊","😇","🙂","😉","😍","🥰","😘","😋","😎","🤩","🥳","😏",
+  "🤔","😐","😶","🙄","😴","😪","😢","😭","😤","😡","🤯","😱","😮","🙏","👍","👎","👏","🙌","🤝","💪",
+  "❤️","🧡","💛","💚","💙","💜","🖤","💔","💯","🔥","✨","🎉","🎂","🌹","☕","🍕","✅","❌","⭐","🌙"];
+const EMOJI_SIZES = { small: "22px", medium: "34px", large: "48px", xl: "64px" };
+const EMOJI_SIZE_LABELS = { small: "Small", medium: "Medium", large: "Large", xl: "Extra large" };
+const BUILTIN_STICKERS = [
+  { name: "Happy", content: "😄" }, { name: "Love", content: "😍" }, { name: "Laugh", content: "😂" },
+  { name: "Sad", content: "😢" }, { name: "Thumbs up", content: "👍" }, { name: "Heart", content: "❤️" },
+  { name: "Celebrate", content: "🎉" }, { name: "Thinking", content: "🤔" }
+];
+let emojiTab = "emoji";
+let stickerCache = null;
+
+function getEmojiSize() {
+  const v = lsGet("emoji_size", "medium");
+  return EMOJI_SIZES[v] ? v : "medium";
+}
+
+function applyEmojiSize() {
+  document.documentElement.style.setProperty("--emoji-size", EMOJI_SIZES[getEmojiSize()]);
+  const el = $("current-emoji-label");
+  if (el) el.innerText = EMOJI_SIZE_LABELS[getEmojiSize()];
+}
+
+function closeEmojiPanel() {
+  const p = $("emoji-panel");
+  if (p) p.style.display = "none";
+}
+
+function openEmojiPanel() {
+  let p = $("emoji-panel");
+  if (!p) {
+    p = document.createElement("div");
+    p.id = "emoji-panel";
+    $("input-bar").parentNode.insertBefore(p, $("input-bar"));
+  }
+  if (p.style.display === "flex") return closeEmojiPanel();
+  p.style.display = "flex";
+  renderEmojiPanel();
+}
+
+async function loadStickers() {
+  if (stickerCache) return stickerCache;
+  try {
+    const r = await fetch("sticker.json?v=1", { cache: "no-cache" });
+    const j = await r.json();
+    stickerCache = (j.stickers || []).filter(s => s && typeof s.content === "string").slice(0, 200);
+  } catch (e) {
+    stickerCache = BUILTIN_STICKERS;
+  }
+  return stickerCache;
+}
+
+async function renderEmojiPanel() {
+  const p = $("emoji-panel");
+  if (!p) return;
+  p.innerHTML = "";
+  const tabs = document.createElement("div");
+  tabs.className = "ep-tabs";
+  ["emoji", "stickers"].forEach(name => {
+    const b = document.createElement("button");
+    b.className = "ep-tab" + (emojiTab === name ? " active" : "");
+    b.textContent = name === "emoji" ? "Emoji" : "Stickers";
+    b.onclick = () => { emojiTab = name; renderEmojiPanel(); };
+    tabs.appendChild(b);
+  });
+  const close = document.createElement("button");
+  close.className = "ep-tab ep-close";
+  close.textContent = "✕";
+  close.onclick = closeEmojiPanel;
+  tabs.appendChild(close);
+  const grid = document.createElement("div");
+  grid.className = "ep-grid";
+  p.append(tabs, grid);
+
+  if (emojiTab === "emoji") {
+    EMOJI_SET.forEach(e => grid.appendChild(epCell(e, () => insertEmoji(e))));
+  } else {
+    const note = document.createElement("div");
+    note.className = "ep-note";
+    note.textContent = "Loading…";
+    grid.appendChild(note);
+    const list = await loadStickers();
+    grid.innerHTML = "";
+    list.forEach(s => grid.appendChild(epCell(s.content, () => sendSticker(s.content), s.name)));
+  }
+}
+
+function epCell(text, onTap, title) {
+  const b = document.createElement("button");
+  b.className = "ep-cell";
+  b.textContent = text;
+  if (title) b.title = title;
+  b.onclick = onTap;
+  return b;
+}
+
+function insertEmoji(e) {
+  msgInput.value += e;
+  resizeInputBox();
+  updateSendMic();
+  msgInput.focus();
+}
+
+// A sticker is sent as its own message, and whatever was typed stays in the box.
+async function sendSticker(text) {
+  closeEmojiPanel();
+  const typed = msgInput.value;
+  msgInput.value = text;
+  await sendMessage();
+  msgInput.value = typed;
+  resizeInputBox();
+  updateSendMic();
+}
+
+async function changeEmojiSize() {
+  openDialog("emojiSize");
+}
+
+applyEmojiSize();
