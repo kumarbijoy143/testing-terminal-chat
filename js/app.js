@@ -201,29 +201,7 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 // Adds the extra settings rows, the call screen and the settings entries.
-function injectUi() {
-  const cs = document.createElement("div");
-  cs.id = "call-screen";
-  cs.className = "call-screen";
-  cs.innerHTML = `
-    <video id="remote-media" autoplay playsinline></video>
-    <video id="local-media" autoplay playsinline muted></video>
-    <div class="call-info"><div id="call-title"></div><div id="call-sub"></div></div>
-    <div class="call-controls">
-      <button class="call-btn" id="call-mic" onclick="toggleMic()">Mute</button>
-      <button class="call-btn" id="call-cam" onclick="toggleCam()">Camera</button>
-      <button class="call-btn" id="call-spk" onclick="toggleSpeaker()">Speaker</button>
-      <button class="call-btn accept" id="call-accept" onclick="acceptCall()">Accept</button>
-      <button class="call-btn" id="call-ext" onclick="switchToBrowser()" hidden>Browser</button>
-      <button class="call-btn end" id="call-end" onclick="hangUp()">End</button>
-    </div>`;
-  const hint = document.createElement("div");
-  hint.id = "vdo-hint";
-  hint.hidden = true;
-  hint.textContent = "Can't see or hear them? Tap Browser.";
-  cs.appendChild(hint);
-  document.body.appendChild(cs);
-}
+function injectUi() {}
 
 function panicExit() {
   endCall("CALL ENDED", true);
@@ -446,7 +424,8 @@ function handleCtl(o) {
       logSys("SESSION BUFFER SHREDDED BY PEER.");
       break;
     case "cfg": applyRemoteConfig(o.enabled, o.duration); break;
-    case "call": handleCallSignal(o); break;
+    case "call":
+    case "cend": handleCallSignal(o); break;
     case "fmeta":
     case "fchunk":
     case "fcancel": handleFileOp(o); break;
@@ -1042,296 +1021,363 @@ function applyReactionToBubble(msgId, emoji) {
 }
 
 // =====================================================================
-// CALLS (voice + video) over WebRTC
-// =====================================================================
-const call = { state: "idle", video: false, pc: null, local: null, ice: [], timer: null, tick: null, t0: 0, micOn: true, camOn: true, room: "", pw: "", hint: null };
+// CALLS (voice + video) through VDO.Ninja. Signals travel through the encrypted channel.
+// Live signals (invite, accept, heartbeat) use op "call". Important ones (end, mode, video requests)
+// use op "cend", which is durable, so they still arrive after a dropped connection.
+const call = { state: "idle", video: false, facing: "front", room: "", pw: "", timer: null, joinTimer: null,
+  tick: null, hbTimer: null, hbWatch: null, lastHb: 0, t0: 0, joined: false,
+  micOn: true, camOn: true, spkOn: true };
 
-function getIceServers() {
-  const list = [{ urls: "stun:stun.l.google.com:19302" }];
-  const t = getTurnConfig();
-  if (t && t.url) list.push({ urls: t.url, username: t.user || undefined, credential: t.cred || undefined });
-  return list;
+const ICON = {
+  mic: '<svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>',
+  micOff: '<svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/><line x1="3" y1="3" x2="21" y2="21"/></svg>',
+  spk: '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+  spkOff: '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+  cam: '<svg viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/></svg>',
+  camOff: '<svg viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4V8z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+  flip: '<svg viewBox="0 0 24 24"><path d="M3 7h13l-3-3"/><path d="M21 17H8l3 3"/></svg>',
+  phone: '<svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>'
+};
+
+function getContactName() { return lsGet("contact_name", "Partner") || "Partner"; }
+
+function updateContactLabel() {
+  const el = $("current-contact-label");
+  if (el) el.innerText = getContactName();
 }
 
-function triggerCallHandOff(isVideo) { startCall(!!isVideo); }
+async function changeContactName() {
+  const r = await uiForm({
+    title: "Contact name",
+    text: "The name shown on your call screen. Saved only on this phone.",
+    fields: [{ id: "v", value: getContactName(), placeholder: "Partner" }],
+    ok: "Save"
+  });
+  if (!r) return;
+  lsSet("contact_name", String(r.v || "").trim().slice(0, 30) || "Partner");
+  updateContactLabel();
+}
 
-function callUI(show, title, sub, mode) {
-  $("call-screen").style.display = show ? "flex" : "none";
-  if (!show) return;
-  $("call-title").innerText = title;
-  $("call-sub").innerText = sub || "";
-  $("call-accept").hidden = mode !== "ringing";
-  const v = !!call.room;
-  $("call-mic").hidden = mode === "ringing" || v;
-  $("call-spk").hidden = mode === "ringing" || v;
-  $("call-cam").hidden = mode === "ringing" || v || !call.video;
-  $("call-end").innerText = mode === "ringing" ? "Decline" : "End";
+function sendSig(k, extra) {
+  return sendCtl(Object.assign({ op: "cend", k, room: call.room }, extra || {}));
+}
+
+function sendLive(k, extra) {
+  return sendCtl(Object.assign({ op: "call", k, room: call.room }, extra || {}));
+}
+
+function callUI() {
+  const scr = $("call-screen");
+  if (call.state === "idle") { scr.style.display = "none"; return; }
+  scr.style.display = "flex";
+  const name = getContactName();
+  $("call-avatar").innerText = name.charAt(0).toUpperCase();
+  $("call-name").innerText = name;
+  $("top-name").innerText = name;
+  const live = call.state === "active" && call.joined;
+  const kind = call.video ? "video" : "voice";
+  let status = "";
+  if (call.state === "calling") status = "Calling…";
+  else if (call.state === "ringing") status = "Incoming " + kind + " call";
+  else if (call.state === "active" && !call.joined) status = "Connecting…";
+  else if (live && !call.video) status = fmtTime(Date.now() - call.t0);
+  $("call-status").innerText = status;
+  $("call-cover").style.display = (!live || !call.video) ? "flex" : "none";
+  $("call-top").style.display = live && call.video ? "flex" : "none";
+
+  const ringing = call.state === "ringing";
+  const active = call.state === "active";
+  $("call-accept").style.display = ringing ? "flex" : "none";
+  $("call-end").style.display = "flex";
+  $("call-mic-btn").style.display = active ? "flex" : "none";
+  $("call-spk-btn").style.display = active ? "flex" : "none";
+  $("call-mode-btn").style.display = active ? "flex" : "none";
+  $("call-cam-btn").style.display = active && call.video ? "flex" : "none";
+  $("call-flip-btn").style.display = active && call.video ? "flex" : "none";
+  $("call-accept").innerHTML = ICON.phone;
+  $("call-end").innerHTML = ICON.phone;
+  $("call-end").title = ringing ? "Decline" : "End";
+  $("call-flip-btn").innerHTML = ICON.flip;
+  $("call-mode-btn").innerHTML = call.video ? ICON.phone : ICON.cam;
+  $("call-mode-btn").title = call.video ? "Switch to voice" : "Switch to video";
   refreshCallButtons();
 }
 
 function refreshCallButtons() {
-  const remote = $("remote-media");
-  $("call-mic").innerText = call.micOn ? "Mute" : "Unmute";
-  $("call-mic").classList.toggle("off", !call.micOn);
-  $("call-cam").innerText = call.camOn ? "Camera off" : "Camera on";
-  $("call-cam").classList.toggle("off", !call.camOn);
-  $("call-spk").classList.toggle("off", !!remote.muted);
-  const hdrMic = $("mic-toggle-btn");
-  const hdrSpk = $("speaker-toggle-btn");
-  if (hdrMic) hdrMic.classList.toggle("mic-active", call.state !== "idle" && call.micOn);
-  if (hdrSpk) hdrSpk.classList.toggle("speaker-muted", !!remote.muted);
+  const mic = $("call-mic-btn"), spk = $("call-spk-btn"), cam = $("call-cam-btn");
+  mic.innerHTML = call.micOn ? ICON.mic : ICON.micOff;
+  mic.classList.toggle("off", !call.micOn);
+  mic.title = call.micOn ? "Mute" : "Unmute";
+  spk.innerHTML = call.spkOn ? ICON.spk : ICON.spkOff;
+  spk.classList.toggle("off", !call.spkOn);
+  spk.title = call.spkOn ? "Speaker on" : "Speaker off";
+  cam.innerHTML = call.camOn ? ICON.cam : ICON.camOff;
+  cam.classList.toggle("off", !call.camOn);
+  cam.title = call.camOn ? "Camera on" : "Camera off";
 }
 
-function showLocal() {
-  const lv = $("local-media");
-  lv.srcObject = call.local;
-  lv.style.display = call.video && call.local ? "block" : "none";
+function postToCall(msg) {
+  const f = $("vdo-frame");
+  if (f && f.contentWindow) f.contentWindow.postMessage(msg, "*");
 }
 
-async function getMedia(video) {
-  return navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: "user" } : false });
+// Re-applies mute, speaker and camera states after the call frame loads.
+function applyCallStates() {
+  postToCall({ mic: call.micOn });
+  postToCall({ mute: !call.spkOn });
+  if (call.video) postToCall({ camera: call.camOn });
 }
+
+function toggleCallMic() {
+  if (call.state !== "active") return;
+  call.micOn = !call.micOn;
+  postToCall({ mic: call.micOn });
+  refreshCallButtons();
+}
+
+function toggleCallCam() {
+  if (call.state !== "active" || !call.video) return;
+  call.camOn = !call.camOn;
+  postToCall({ camera: call.camOn });
+  refreshCallButtons();
+}
+
+function toggleCallSpk() {
+  if (call.state !== "active") return;
+  call.spkOn = !call.spkOn;
+  postToCall({ mute: !call.spkOn });
+  refreshCallButtons();
+}
+
+function flipCamera() {
+  if (call.state !== "active" || !call.video) return;
+  call.facing = call.facing === "front" ? "rear" : "front";
+  loadFrame();
+}
+
+function triggerCallHandOff(isVideo) { startCall(!!isVideo); }
 
 async function startCall(video) {
   if (call.state !== "idle") return;
   if (!passkey || !channel || !peerOnline) {
     return uiAlert("Peer is offline", "Calls need both phones online with the app open.");
   }
-  call.state = "calling";
-  call.video = video;
-  call.micOn = true;
-  call.camOn = true;
-  call.room = "c" + uid() + uid();
-  call.pw = uid() + uid();
-  callUI(true, "Calling…", video ? "Video call" : "Voice call", "calling");
-  sendCtl({ op: "call", k: "invite", video, room: call.room, pw: call.pw });
-  call.timer = setTimeout(() => { if (call.state === "calling") endCall("NO ANSWER", true); }, 45000);
+  Object.assign(call, {
+    state: "calling", video: !!video, facing: "front", joined: false,
+    micOn: true, camOn: true, spkOn: true,
+    room: "c" + uid() + uid(), pw: uid() + uid()
+  });
+  callUI();
+  sendCtl({ op: "call", k: "invite", video: call.video, room: call.room, pw: call.pw });
+  call.timer = setTimeout(() => { if (call.state === "calling") endCall("No answer", true); }, 45000);
 }
 
-async function acceptCall() {
+function acceptCall() {
   if (call.state !== "ringing") return;
   clearTimeout(call.timer);
-  sendCtl({ op: "call", k: "accept" });
-  openVdo();
+  sendLive("accept");
+  openCall();
 }
 
-// ---- VDO.Ninja call (own TURN relay, works on mobile data) ----
+function hangUp() {
+  if (call.state === "ringing") endCall("Declined", true);
+  else endCall("Call ended", true);
+}
+
 function vdoUrl() {
   const p = new URLSearchParams();
   p.set("room", call.room);
   p.set("password", call.pw);
-  p.set("webcam", "");
   p.set("autostart", "");
   p.set("cleanoutput", "");
-  if (!call.video) p.set("videodevice", "0");
+  if (call.video) {
+    p.set("webcam", "");
+    p.set("facing", call.facing === "rear" ? "rear" : "front");
+    p.set("minipreview", "");          // self-view as a small corner preview
+  } else {
+    p.set("miconly", "");              // audio only, no video player
+    p.set("audiodevice", "1");         // default microphone
+  }
   const t = getTurnConfig();
   if (t && t.url) p.set("turn", [t.user || "", t.cred || "", t.url].join(";"));
   return "https://vdo.ninja/?" + p.toString();
 }
 
-async function micCamProbe() {
+async function micCamProbe(video) {
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
-    const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: call.video });
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!video });
     s.getTracks().forEach(t => t.stop());
     return true;
   } catch (e) { return false; }
 }
 
-async function openVdo() {
-  closeVdo();
-  const ok = await micCamProbe();
-  if (call.state === "idle") return;          // call ended while checking
-  if (!ok) {
-    const go = await uiConfirm("Camera or mic blocked here",
-      "This screen can't use the microphone or camera. Open the call in your browser (Chrome) instead?",
-      "Open in browser");
-    if (call.state === "idle") return;
-    if (go) { openVdoExternal(); showVdoActive(true); }
-    else endCall("CALL ENDED", true);
-    return;
-  }
-  showVdoActive(false);
-}
-
-function showVdoActive(external) {
-  const cs = $("call-screen");
-  clearTimeout(call.timer);
-  clearTimeout(call.hint);
-  call.state = "active";
-  if (!external) {
-    const f = document.createElement("iframe");
-    f.id = "vdo-frame";
-    f.allow = "camera; microphone; autoplay; fullscreen; display-capture";
-    f.src = vdoUrl();
-    cs.insertBefore(f, cs.firstChild);
-    cs.classList.add("vdo");
-    call.hint = setTimeout(() => { const h = $("vdo-hint"); if (h) h.hidden = false; }, 20000);
-  }
-  callUI(true, external ? "Call is open in your browser" : (call.video ? "Video call" : "Voice call"),
-         external ? "Come back here and tap End when finished" : "", "active");
-  const ext = $("call-ext"); if (ext) ext.hidden = !!external;
-}
-
-function closeVdo() {
-  clearTimeout(call.hint);
+function removeFrame() {
   const f = $("vdo-frame");
   if (f) { f.src = "about:blank"; f.remove(); }
-  const cs = $("call-screen");
-  if (cs) cs.classList.remove("vdo");
-  const h = $("vdo-hint"); if (h) h.hidden = true;
-  const ext = $("call-ext"); if (ext) ext.hidden = true;
 }
 
-function openVdoExternal() {
-  const u = vdoUrl();
-  copyText(u);                                   // always keep a copy as a last resort
-  if (window.AndroidBridge && typeof window.AndroidBridge.openLink === "function") {
-    window.AndroidBridge.openLink(u);
-  } else {
-    const w = window.open(u, "_blank");
-    if (!w) uiAlert("Link copied", "Open Chrome and paste the link to join the call.");
+function closeFrame() {
+  clearTimeout(call.joinTimer);
+  removeFrame();
+}
+
+function loadFrame() {
+  removeFrame();
+  const f = document.createElement("iframe");
+  f.id = "vdo-frame";
+  f.allow = "camera; microphone; autoplay; fullscreen";
+  f.src = vdoUrl();
+  $("cs-frame-slot").appendChild(f);
+  setTimeout(applyCallStates, 4000);
+}
+
+async function openCall() {
+  closeFrame();
+  call.state = "active";
+  call.joined = false;
+  callUI();
+  const ok = await micCamProbe(call.video);
+  if (call.state === "idle") return;
+  if (!ok) {
+    await uiAlert("Mic or camera blocked", "Allow microphone and camera for this app in your phone's settings, then try again.");
+    return endCall("Call ended", true);
   }
+  startHeartbeat();
+  loadFrame();
+  call.joinTimer = setTimeout(markJoined, 20000);   // safety: the cover never stays up for good
 }
 
-function switchToBrowser() {
-  openVdoExternal();
-  closeVdo();
-  showVdoActive(true);
+// The cover comes off once the other person has joined.
+function markJoined() {
+  if (call.state !== "active" || call.joined) return;
+  call.joined = true;
+  clearTimeout(call.joinTimer);
+  call.t0 = Date.now();
+  clearInterval(call.tick);
+  call.tick = setInterval(updateCallTimer, 1000);
+  applyCallStates();
+  callUI();
 }
 
-function hangUp() {
-  if (call.state === "ringing") endCall("CALL DECLINED", true);
-  else endCall("CALL ENDED", true);
+function updateCallTimer() {
+  if (call.state !== "active" || !call.joined) return;
+  const t = fmtTime(Date.now() - call.t0);
+  if (call.video) $("top-status").innerText = t;
+  else $("call-status").innerText = t;
 }
 
-async function buildPeer() {
-  const pc = new RTCPeerConnection({ iceServers: getIceServers() });
-  call.pc = pc;
-  call.ice = [];
-  pc.onicecandidate = (e) => {
-    if (e.candidate) sendCtl({ op: "call", k: "ice", c: e.candidate });
-  };
-  pc.ontrack = (e) => {
-    const rm = $("remote-media");
-    if (e.streams && e.streams[0]) {
-      rm.srcObject = e.streams[0];
-      rm.play().catch(() => {});
-    }
-  };
-  pc.onconnectionstatechange = () => {
-    if (call.pc !== pc) return;
-    if (pc.connectionState === "connected" && call.state !== "active") {
-      call.state = "active";
-      call.t0 = Date.now();
-      callUI(true, call.video ? "Video call" : "Voice call", "00:00", "active");
-      clearInterval(call.tick);
-      call.tick = setInterval(() => {
-        const s = Math.floor((Date.now() - call.t0) / 1000);
-        $("call-sub").innerText = String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
-      }, 1000);
-    } else if (pc.connectionState === "failed") {
-      endCall("CONNECTION FAILED. A TURN SERVER MAY BE NEEDED ON MOBILE DATA.", true);
-    }
-  };
-  call.local.getTracks().forEach(t => pc.addTrack(t, call.local));
+window.addEventListener("message", (e) => {
+  const f = $("vdo-frame");
+  if (!f || e.source !== f.contentWindow || call.joined) return;
+  const s = typeof e.data === "string" ? e.data : JSON.stringify(e.data || "");
+  if (/join/i.test(s)) markJoined();
+});
+
+// Heartbeat: each phone says "still here". If the other one goes quiet, the call ends on both sides.
+function startHeartbeat() {
+  clearInterval(call.hbTimer);
+  clearInterval(call.hbWatch);
+  call.lastHb = Date.now();
+  call.hbTimer = setInterval(() => { if (call.state === "active") sendLive("hb"); }, 4000);
+  call.hbWatch = setInterval(() => {
+    if (call.state === "active" && Date.now() - call.lastHb > 20000) endCall("Connection lost", true);
+  }, 3000);
 }
 
-async function drainCallIce() {
-  while (call.pc && call.pc.remoteDescription && call.ice.length) {
-    try { await call.pc.addIceCandidate(call.ice.shift()); } catch (e) {}
+// Voice to video: the other person must agree.
+function toggleMode() {
+  if (call.state !== "active") return;
+  if (call.video) switchMode(false, true);
+  else requestVideo();
+}
+
+async function requestVideo() {
+  const ok = await micCamProbe(true);
+  if (!ok) return uiAlert("Camera blocked", "Allow the camera for this app in your phone's settings.");
+  sendSig("vidreq");
+  logSys("ASKED PARTNER TO START VIDEO.");
+}
+
+async function askVideo() {
+  if (call.state !== "active" || call.video) return;
+  const ok = await micCamProbe(true);
+  if (call.state !== "active") return;
+  if (!ok) { sendSig("vidno"); return; }
+  const yes = await uiConfirm("Switch to video?", "Your partner wants to start video.", "Accept");
+  if (call.state !== "active") return;
+  if (yes) { sendSig("vidyes"); await switchMode(true, false); }
+  else sendSig("vidno");
+}
+
+async function switchMode(video, notify) {
+  if (call.state !== "active") return;
+  if (video) {
+    const ok = await micCamProbe(true);
+    if (!ok) return uiAlert("Camera blocked", "Allow the camera for this app in your phone's settings.");
   }
-}
-
-async function handleCallSignal(o) {
-  try {
-    switch (o.k) {
-      case "invite": {
-        if (call.state !== "idle") { sendCtl({ op: "call", k: "busy" }); return; }
-        const okId = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,64}$/.test(s);
-        if (!okId(o.room) || !okId(o.pw)) return;
-        call.state = "ringing";
-        call.video = !!o.video;
-        call.room = o.room;
-        call.pw = o.pw;
-        callUI(true, "Incoming " + (o.video ? "video" : "voice") + " call", "Peer is calling…", "ringing");
-        if (navigator.vibrate) navigator.vibrate([300, 200, 300, 200, 300]);
-        call.timer = setTimeout(() => { if (call.state === "ringing") endCall("MISSED CALL", true); }, 45000);
-        break;
-      }
-      case "accept":
-        if (call.state !== "calling") return;
-        clearTimeout(call.timer);
-        openVdo();
-        break;
-      case "sdp":
-        if (!call.pc) return;
-        await call.pc.setRemoteDescription(o.sdp);
-        await drainCallIce();
-        if (o.sdp.type === "offer") {
-          const ans = await call.pc.createAnswer();
-          await call.pc.setLocalDescription(ans);
-          sendCtl({ op: "call", k: "sdp", sdp: call.pc.localDescription });
-        }
-        break;
-      case "ice":
-        if (!call.pc) return;
-        call.ice.push(o.c);
-        await drainCallIce();
-        break;
-      case "decline": endCall("CALL DECLINED", false); break;
-      case "busy": endCall("PEER IS BUSY", false); break;
-      case "end": endCall("CALL ENDED", false); break;
-    }
-  } catch (e) {
-    endCall("CALL ERROR", true);
-  }
+  call.video = !!video;
+  if (call.video) call.camOn = true;
+  if (notify) sendSig("mode", { video: call.video });
+  loadFrame();
+  callUI();
 }
 
 function endCall(reason, notify) {
   if (call.state === "idle") return;
-  if (notify) sendCtl({ op: "call", k: call.state === "ringing" ? "decline" : "end" });
+  const dur = call.state === "active" && call.joined ? fmtTime(Date.now() - call.t0) : "";
+  const kind = call.video ? "Video call" : "Voice call";
+  if (notify) sendSig(call.state === "ringing" ? "decline" : "end");
   clearTimeout(call.timer);
   clearInterval(call.tick);
-  closeVdo();
-  call.room = "";
-  call.pw = "";
-  if (call.local) call.local.getTracks().forEach(t => t.stop());
-  if (call.pc) { try { call.pc.close(); } catch (e) {} }
-  const rm = $("remote-media");
-  rm.srcObject = null;
-  rm.muted = false;
-  $("local-media").srcObject = null;
-  call.state = "idle";
-  call.pc = null;
-  call.local = null;
-  call.ice = [];
-  callUI(false);
-  refreshCallButtons();
-  if (reason) logSys(reason);
+  clearInterval(call.hbTimer);
+  clearInterval(call.hbWatch);
+  closeFrame();
+  Object.assign(call, { state: "idle", room: "", pw: "", joined: false, t0: 0, video: false, facing: "front" });
+  callUI();
+  if (dur) logSys(kind + " · " + dur);
+  else if (reason) logSys(reason.toUpperCase());
 }
 
-function toggleMic() {
-  if (call.room && call.state === "active") return uiAlert("Use the call screen", "Mute and camera controls are inside the call.");
-  if (!call.local) return uiAlert("No active call", "Start a voice or video call first.");
-  call.micOn = !call.micOn;
-  call.local.getAudioTracks().forEach(t => { t.enabled = call.micOn; });
-  refreshCallButtons();
+async function handleCallSignal(o) {
+  try {
+    if (o.k === "invite") {
+      if (call.state !== "idle") { sendCtl({ op: "call", k: "busy" }); return; }
+      const ok = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,64}$/.test(s);
+      if (!ok(o.room) || !ok(o.pw)) return;
+      Object.assign(call, {
+        state: "ringing", video: !!o.video, facing: "front", room: o.room, pw: o.pw,
+        joined: false, micOn: true, camOn: true, spkOn: true
+      });
+      callUI();
+      call.timer = setTimeout(() => { if (call.state === "ringing") endCall("Missed call", false); }, 45000);
+      return;
+    }
+    if (o.k === "hb") {
+      if (call.state === "active" && o.room === call.room) call.lastHb = Date.now();
+      return;
+    }
+    if (call.room && o.room && o.room !== call.room) return;   // a signal from an earlier call
+    switch (o.k) {
+      case "accept":
+        if (call.state !== "calling") return;
+        clearTimeout(call.timer);
+        openCall();
+        break;
+      case "decline": if (call.state === "calling") endCall("Call declined", false); break;
+      case "busy": if (call.state === "calling") endCall("Peer is busy", false); break;
+      case "end": endCall(call.state === "ringing" ? "Missed call" : "Call ended", false); break;
+      case "mode": if (call.state === "active") await switchMode(!!o.video, false); break;
+      case "vidreq": await askVideo(); break;
+      case "vidyes": if (call.state === "active" && !call.video) await switchMode(true, false); break;
+      case "vidno": if (call.state === "active") logSys("PARTNER DECLINED VIDEO."); break;
+    }
+  } catch (e) {
+    endCall("Call error", true);
+  }
 }
-function toggleCam() {
-  if (!call.local) return;
-  call.camOn = !call.camOn;
-  call.local.getVideoTracks().forEach(t => { t.enabled = call.camOn; });
-  $("local-media").style.display = call.camOn ? "block" : "none";
-  refreshCallButtons();
-}
-function toggleSpeaker() {
-  if (call.room && call.state === "active") return uiAlert("Use the call screen", "Volume controls are inside the call.");
-  if (call.state === "idle") return uiAlert("No active call", "Start a voice or video call first.");
-  const rm = $("remote-media");
-  rm.muted = !rm.muted;
-  refreshCallButtons();
-}
+
+updateContactLabel();
 
 // =====================================================================
 // FILES AND VOICE MESSAGES: sent through Firebase as small encrypted chunks.
