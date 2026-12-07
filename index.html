@@ -11,9 +11,9 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 
   <!-- Modular Styles -->
-  <link rel="stylesheet" href="css/theme.css?v=7">
-  <link rel="stylesheet" href="css/layout.css?v=7">
-  <link rel="stylesheet" href="css/extra.css?v=7">
+  <link rel="stylesheet" href="css/theme.css?v=8">
+  <link rel="stylesheet" href="css/layout.css?v=8">
+  <link rel="stylesheet" href="css/extra.css?v=8">
 </head>
 <body>
 
@@ -204,6 +204,23 @@
       </div>
     </div>
 
+    <div class="section-label">EMOJI</div>
+    <div class="os-card">
+      <div class="os-row" onclick="changeEmojiSize()">
+        <svg class="row-icon-svg" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="10"/>
+          <path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+          <line x1="9" y1="9" x2="9.01" y2="9"/>
+          <line x1="15" y1="9" x2="15.01" y2="9"/>
+        </svg>
+        <div class="row-content">
+          <div class="row-title">Emoji Size</div>
+          <div class="row-subtitle" id="current-emoji-label">Medium</div>
+        </div>
+        <div class="row-arrow">›</div>
+      </div>
+    </div>
+
     <div class="section-label">CALLS</div>
     <div class="os-card">
       <div class="os-row" onclick="changeContactName()">
@@ -287,9 +304,9 @@
 </div>
 
 <!-- Modular Scripts -->
-<script src="js/config.js?v=7"></script>
-<script src="js/app.js?v=7"></script>
-<script src="js/transport.js?v=7"></script>
+<script src="js/config.js?v=8"></script>
+<script src="js/app.js?v=8"></script>
+<script src="js/transport.js?v=8"></script>
 
 </body>
 </html>
