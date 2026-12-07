@@ -408,3 +408,36 @@ input, textarea {
 .cs-ico.cs-end { background: #ef4444; }
 .cs-ico.cs-end svg { transform: rotate(135deg); }
 .cs-ico:active { opacity: 0.8; }
+
+/* ---------- Emoji and sticker panel ---------- */
+#emoji-panel {
+  display: none;
+  flex-direction: column;
+  height: 260px;
+  background: var(--panel-bg);
+  border-top: 1px solid var(--card-border);
+  z-index: 25;
+}
+.ep-tabs { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--card-border); }
+.ep-tab {
+  background: transparent; border: 1px solid var(--card-border); color: var(--text-dim);
+  border-radius: 14px; padding: 4px 12px; font-size: 13px; cursor: pointer;
+}
+.ep-tab.active { background: var(--accent); border-color: var(--accent); color: #000; font-weight: 600; }
+.ep-close { margin-left: auto; }
+.ep-grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+  padding: 8px;
+  -webkit-overflow-scrolling: touch;
+}
+.ep-cell {
+  background: transparent; border: none; font-size: 26px; padding: 6px 0; cursor: pointer; border-radius: 10px;
+}
+.ep-cell:active { background: var(--card-bg); }
+.ep-note { grid-column: 1 / -1; color: var(--text-dim); font-size: 13px; text-align: center; padding: 20px 0; }
+/* Emoji-only messages use the size from Settings */
+.bubble.emoji-solo .msg-text { font-size: var(--emoji-size, 34px); line-height: 1.2; }
