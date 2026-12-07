@@ -1,0 +1,62 @@
+
+{
+  "version": 1,
+  "stickers": [
+    {
+      "id": "happy-01",
+      "name": "Happy",
+      "category": "Reactions",
+      "type": "emoji",
+      "content": "😄"
+    },
+    {
+      "id": "love-01",
+      "name": "Love",
+      "category": "Reactions",
+      "type": "emoji",
+      "content": "😍"
+    },
+    {
+      "id": "laugh-01",
+      "name": "Laugh",
+      "category": "Reactions",
+      "type": "emoji",
+      "content": "😂"
+    },
+    {
+      "id": "sad-01",
+      "name": "Sad",
+      "category": "Reactions",
+      "type": "emoji",
+      "content": "😢"
+    },
+    {
+      "id": "thumbs-up-01",
+      "name": "Thumbs up",
+      "category": "Reactions",
+      "type": "emoji",
+      "content": "👍"
+    },
+    {
+      "id": "love-heart-01",
+      "name": "Heart",
+      "category": "Love",
+      "type": "emoji",
+      "content": "❤️"
+    },
+    {
+      "id": "celebrate-01",
+      "name": "Celebrate",
+      "category": "Celebration",
+      "type": "emoji",
+      "content": "🎉"
+    },
+    {
+      "id": "thinking-01",
+      "name": "Thinking",
+      "category": "Reactions",
+      "type": "emoji",
+      "content": "🤔"
+    }
+  ]
+}
